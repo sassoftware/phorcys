@@ -213,6 +213,132 @@ func TestRepublishMessages_ContextCancelledWhileAwaitingConfirm(t *testing.T) {
 	assert.Len(t, ch.Published(), 1)
 }
 
+func numberedMessages(n int) []amqp.Publishing {
+	msgs := make([]amqp.Publishing, n)
+	for i := range msgs {
+		msgs[i] = amqp.Publishing{Body: []byte{byte(i)}}
+	}
+	return msgs
+}
+
+func TestRepublishMessagesWithOptions_StartOffsetSkipsLeadingMessages(t *testing.T) {
+	ch := amqptest.NewChannel()
+	useFakeBroker(t, amqptest.NewConnection(ch), nil)
+	messages := numberedMessages(5)
+
+	err := RepublishMessagesWithOptions(context.Background(), fakeConfig, testQueue, nil, messages, RepublishOptions{StartOffset: 3})
+
+	require.NoError(t, err)
+	published := ch.Published()
+	require.Len(t, published, 2)
+	assert.Equal(t, messages[3].Body, published[0].Msg.Body)
+	assert.Equal(t, messages[4].Body, published[1].Msg.Body)
+	assert.Len(t, ch.Declared(), 1, "queue is still declared when resuming")
+}
+
+func TestRepublishMessagesWithOptions_StartOffsetAtEndPublishesNothing(t *testing.T) {
+	ch := amqptest.NewChannel()
+	useFakeBroker(t, amqptest.NewConnection(ch), nil)
+	called := false
+
+	err := RepublishMessagesWithOptions(context.Background(), fakeConfig, testQueue, nil, numberedMessages(3),
+		RepublishOptions{StartOffset: 3, OnBatch: func(int) error { called = true; return nil }})
+
+	require.NoError(t, err)
+	assert.Empty(t, ch.Published())
+	assert.False(t, called, "no batch ran, so no progress callback")
+	assert.Len(t, ch.Declared(), 1)
+}
+
+func TestRepublishMessagesWithOptions_InvalidStartOffset(t *testing.T) {
+	for _, offset := range []int{-1, 4} {
+		dialed := false
+		orig := dialAMQP
+		dialAMQP = func(string, *tls.Config) (amqpx.Connection, error) {
+			dialed = true
+			return nil, errors.New("should not dial")
+		}
+
+		err := RepublishMessagesWithOptions(context.Background(), fakeConfig, testQueue, nil, numberedMessages(3), RepublishOptions{StartOffset: offset})
+		dialAMQP = orig
+
+		require.ErrorContains(t, err, "invalid republish start offset", "offset %d", offset)
+		assert.False(t, dialed, "offset %d must be rejected before connecting", offset)
+	}
+}
+
+func TestRepublishMessagesWithOptions_OnBatchReportsCumulativeCounts(t *testing.T) {
+	tests := []struct {
+		name      string
+		total     int
+		offset    int
+		batchSize int
+		want      []int
+	}{
+		{"even batches", 6, 0, 3, []int{3, 6}},
+		{"partial final batch", 5, 0, 2, []int{2, 4, 5}},
+		{"offset included in count", 7, 2, 2, []int{4, 6, 7}},
+		{"batch larger than input", 3, 0, 10, []int{3}},
+		{"default batch size", DefaultRepublishBatchSize + 1, 0, 0, []int{DefaultRepublishBatchSize, DefaultRepublishBatchSize + 1}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := amqptest.NewChannel()
+			useFakeBroker(t, amqptest.NewConnection(ch), nil)
+			var got []int
+			var publishedAtCallback []int
+
+			err := RepublishMessagesWithOptions(context.Background(), fakeConfig, testQueue, nil, numberedMessages(tc.total), RepublishOptions{
+				StartOffset: tc.offset,
+				BatchSize:   tc.batchSize,
+				OnBatch: func(n int) error {
+					got = append(got, n)
+					publishedAtCallback = append(publishedAtCallback, len(ch.Published())+tc.offset)
+					return nil
+				},
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.want, publishedAtCallback, "callback must run only after the batch was published")
+			assert.Len(t, ch.Published(), tc.total-tc.offset)
+		})
+	}
+}
+
+func TestRepublishMessagesWithOptions_OnBatchErrorAbortsRepublish(t *testing.T) {
+	ch := amqptest.NewChannel()
+	useFakeBroker(t, amqptest.NewConnection(ch), nil)
+	cbErr := errors.New("state save failed")
+	calls := 0
+
+	err := RepublishMessagesWithOptions(context.Background(), fakeConfig, testQueue, nil, numberedMessages(6), RepublishOptions{
+		BatchSize: 2,
+		OnBatch: func(int) error {
+			calls++
+			return cbErr
+		},
+	})
+
+	require.ErrorIs(t, err, cbErr)
+	assert.Equal(t, 1, calls)
+	assert.Len(t, ch.Published(), 2, "no further batches after the callback fails")
+}
+
+func TestRepublishMessagesWithOptions_FailureInLaterBatchKeepsAbsoluteIndexAndEarlierProgress(t *testing.T) {
+	ch := &amqptest.Channel{NackAt: map[int]bool{3: true}}
+	useFakeBroker(t, amqptest.NewConnection(ch), nil)
+	var got []int
+
+	err := RepublishMessagesWithOptions(context.Background(), fakeConfig, testQueue, nil, numberedMessages(6), RepublishOptions{
+		BatchSize: 2,
+		OnBatch:   func(n int) error { got = append(got, n); return nil },
+	})
+
+	require.ErrorContains(t, err, "negatively acknowledged message 3")
+	assert.Equal(t, []int{2}, got, "only the fully confirmed batch is reported")
+}
+
 // The test below exercises the real dialer against an unreachable broker.
 
 func TestRepublishMessages_InvalidURLReturnsError(t *testing.T) {

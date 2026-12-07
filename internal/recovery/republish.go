@@ -63,16 +63,58 @@ func toAMQPValue(v any) any {
 	}
 }
 
-// RepublishMessages connects to the broker, recreates targetQueue (and its
-// bindings) from def, and publishes all recovered messages to the default
-// exchange using targetQueue as the routing key, so each message is delivered
-// back to the original queue. Original properties (headers, content-type,
-// delivery-mode, etc.) recovered from the queue's data files are preserved;
-// DeliveryMode and ContentType fall back to sane defaults when they could not
-// be recovered. A nil def means no definition could be recovered: the queue
-// is declared as quorum-only and a warning is logged, since the original
-// arguments and bindings are lost.
+const (
+	// DefaultRepublishBatchSize is the number of messages published between
+	// progress callbacks when RepublishOptions.BatchSize is not set.
+	DefaultRepublishBatchSize = 500
+
+	// republishBatchTimeout bounds the time allowed to publish and confirm
+	// a single batch.
+	republishBatchTimeout = 60 * time.Second
+)
+
+// RepublishOptions controls how RepublishMessagesWithOptions publishes.
+type RepublishOptions struct {
+	// StartOffset is the number of leading messages to skip, used to resume
+	// a republish that was interrupted. It must be within [0, len(messages)].
+	StartOffset int
+	// BatchSize is the number of messages per batch; values <= 0 select
+	// DefaultRepublishBatchSize.
+	BatchSize int
+	// OnBatch, if set, is called after each batch is fully confirmed by the
+	// broker with the total number of messages published so far, including
+	// StartOffset. A non-nil error aborts the republish.
+	OnBatch func(published int) error
+}
+
+// RepublishMessages publishes all messages in a single pass with default
+// batching and no progress reporting. See RepublishMessagesWithOptions.
 func RepublishMessages(ctx context.Context, cfg runtime.Config, targetQueue string, def *QueueDefinition, messages []amqp.Publishing) error {
+	return RepublishMessagesWithOptions(ctx, cfg, targetQueue, def, messages, RepublishOptions{})
+}
+
+// RepublishMessagesWithOptions connects to the broker, recreates targetQueue
+// (and its bindings) from def, and publishes messages[opts.StartOffset:] to
+// the default exchange using targetQueue as the routing key, so each message
+// is delivered back to the original queue. Original properties (headers,
+// content-type, delivery-mode, etc.) recovered from the queue's data files
+// are preserved; DeliveryMode and ContentType fall back to sane defaults
+// when they could not be recovered. A nil def means no definition could be
+// recovered: the queue is declared as quorum-only and a warning is logged,
+// since the original arguments and bindings are lost.
+//
+// Messages are published in batches, each with its own timeout, and
+// opts.OnBatch is invoked after every confirmed batch so callers can
+// checkpoint progress.
+func RepublishMessagesWithOptions(ctx context.Context, cfg runtime.Config, targetQueue string, def *QueueDefinition, messages []amqp.Publishing, opts RepublishOptions) error {
+	if opts.StartOffset < 0 || opts.StartOffset > len(messages) {
+		return fmt.Errorf("invalid republish start offset %d: must be between 0 and %d", opts.StartOffset, len(messages))
+	}
+	batchSize := opts.BatchSize
+	if batchSize <= 0 {
+		batchSize = DefaultRepublishBatchSize
+	}
+
 	conn, err := dialAMQP(cfg.AMQPURL, cfg.TLS)
 	if err != nil {
 		return fmt.Errorf("failed to connect to broker: %w", err)
@@ -89,9 +131,6 @@ func RepublishMessages(ctx context.Context, cfg runtime.Config, targetQueue stri
 		return fmt.Errorf("failed to enable publisher confirmations: %w", err)
 	}
 	confirms := ch.NotifyPublish(make(chan amqp.Confirmation, 1))
-
-	pubCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
 
 	durable, autoDelete := true, false
 	args := minimalQueueArgs()
@@ -118,14 +157,38 @@ func RepublishMessages(ctx context.Context, cfg runtime.Config, targetQueue stri
 		}
 	}
 
-	for i, msg := range messages {
+	for start := opts.StartOffset; start < len(messages); start += batchSize {
+		end := min(start+batchSize, len(messages))
+		if err = publishBatch(ctx, ch, confirms, targetQueue, messages, start, end); err != nil {
+			return err
+		}
+		if opts.OnBatch != nil {
+			if err = opts.OnBatch(end); err != nil {
+				return fmt.Errorf("republish progress callback after %d messages: %w", end, err)
+			}
+		}
+	}
+
+	log.Printf("[Republish] Published %d messages to queue %s (skipped %d already published)",
+		len(messages)-opts.StartOffset, targetQueue, opts.StartOffset)
+	return nil
+}
+
+// publishBatch publishes messages[start:end] and waits for each confirm. The
+// timeout applies to the batch as a whole.
+func publishBatch(ctx context.Context, ch amqpx.Channel, confirms <-chan amqp.Confirmation, targetQueue string, messages []amqp.Publishing, start, end int) error {
+	pubCtx, cancel := context.WithTimeout(ctx, republishBatchTimeout)
+	defer cancel()
+
+	for i := start; i < end; i++ {
+		msg := messages[i]
 		if msg.DeliveryMode == 0 {
 			msg.DeliveryMode = amqp.Persistent
 		}
 		if msg.ContentType == "" {
 			msg.ContentType = "application/octet-stream"
 		}
-		err = ch.PublishWithContext(pubCtx,
+		err := ch.PublishWithContext(pubCtx,
 			"",          // default exchange
 			targetQueue, // routing key = queue name
 			false,
@@ -139,8 +202,6 @@ func RepublishMessages(ctx context.Context, cfg runtime.Config, targetQueue stri
 			return err
 		}
 	}
-
-	log.Printf("[Republish] Published %d messages to queue %s", len(messages), targetQueue)
 	return nil
 }
 
