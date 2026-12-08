@@ -38,19 +38,19 @@ func FindQueueDirectory(quorumBasePath, targetVHost, targetQueue string) (string
 // ScanAllQuorumDirectories reads every subfolder in quorumBasePath and extracts queue identity
 // from the plain-text Erlang 'config' file written by the ra library inside each directory.
 func ScanAllQuorumDirectories(quorumBasePath string) (map[string]*common.QueueDef, error) {
-	return scanQueueDirectories(quorumBasePath, false)
+	return scanQueueDirectories(quorumBasePath, false, false)
 }
 
 // ScanBackupDirectories walks backupBaseDir recursively and returns every directory
 // containing a ra 'config' file with a queue resource tuple.
 func ScanBackupDirectories(backupBaseDir string) (map[string]*common.QueueDef, error) {
-	return scanQueueDirectories(backupBaseDir, true)
+	return scanQueueDirectories(backupBaseDir, true, true)
 }
 
 // scanQueueDirectories walks baseDir and returns every directory containing a ra 'config'
 // file with a queue resource tuple. A matched directory is not descended into, since its
 // subdirectories (e.g. wal/) belong to that queue. Results are in lexical path order.
-func scanQueueDirectories(baseDir string, missingOk bool) (map[string]*common.QueueDef, error) {
+func scanQueueDirectories(baseDir string, missingOk bool, checkState bool) (map[string]*common.QueueDef, error) {
 	if _, err := os.Stat(baseDir); err != nil {
 		if missingOk && errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -77,13 +77,19 @@ func scanQueueDirectories(baseDir string, missingOk bool) (map[string]*common.Qu
 		if err != nil {
 			return nil
 		}
-		vhost, name, found := extractQueueMetadata(configBytes)
+		vhost, queueName, found := extractQueueMetadata(configBytes)
 		if !found {
 			return nil
 		}
+		if checkState {
+			err = verifyStateFile(baseDir, vhost, queueName)
+			if err != nil {
+				return err
+			}
+		}
 		locations[path] = &common.QueueDef{
 			VHost: vhost,
-			Name:  name,
+			Name:  queueName,
 		}
 		return fs.SkipDir
 	})
@@ -91,6 +97,27 @@ func scanQueueDirectories(baseDir string, missingOk bool) (map[string]*common.Qu
 		return nil, err
 	}
 	return locations, nil
+}
+
+func verifyStateFile(baseDir string, vhost string, queueName string) error {
+	rs, err := LoadRecoveryState(baseDir, vhost, queueName)
+	if err != nil {
+		log.Printf("[Recovery] Failed to load recovery state for %s: %v", queueName, err)
+		return err
+	}
+	// Does the recovery state file exist and is valid? If so, we are done.
+	if rs != nil {
+		log.Printf("[Recovery] Found recovery state for %s", queueName)
+		return nil
+	}
+	// If the recovery state file is missing or invalid, delete the backup directory
+	err = os.RemoveAll(baseDir)
+	if err != nil {
+		log.Printf("[Recovery] Failed to remove backup directory %s: %v", baseDir, err)
+		return err
+	}
+	log.Printf("[Recovery] Removed backup dir %s", baseDir)
+	return nil
 }
 
 // extractQueueMetadata parses the ra 'config' text file and returns the vhost and queue name
