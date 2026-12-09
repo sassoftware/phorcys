@@ -50,6 +50,9 @@ func ScanBackupDirectories(backupBaseDir string) (map[string]*common.QueueDef, e
 // scanQueueDirectories walks baseDir and returns every directory containing a ra 'config'
 // file with a queue resource tuple. A matched directory is not descended into, since its
 // subdirectories (e.g. wal/) belong to that queue. Results are in lexical path order.
+// If checkState is true, the function will also check for a valid recovery state file in
+// each matched directory. If the recovery state is missing or invalid, the backup directory
+// will be removed.
 func scanQueueDirectories(baseDir string, missingOk bool, checkState bool) (map[string]*common.QueueDef, error) {
 	if _, err := os.Stat(baseDir); err != nil {
 		if missingOk && errors.Is(err, fs.ErrNotExist) {
@@ -82,7 +85,7 @@ func scanQueueDirectories(baseDir string, missingOk bool, checkState bool) (map[
 			return nil
 		}
 		if checkState {
-			err = verifyStateFile(baseDir, vhost, queueName)
+			err = reconcileBackupState(baseDir, vhost, queueName)
 			if err != nil {
 				return err
 			}
@@ -99,7 +102,10 @@ func scanQueueDirectories(baseDir string, missingOk bool, checkState bool) (map[
 	return locations, nil
 }
 
-func verifyStateFile(baseDir string, vhost string, queueName string) error {
+// reconcileBackupState checks whether a valid recovery state file exists for the given
+// vhost/queue under baseDir. If one is found, the backup directory is left in place. Otherwise,
+// the recovery state is missing or invalid, so the stale backup directory (baseDir) is removed.
+func reconcileBackupState(baseDir string, vhost string, queueName string) error {
 	rs, err := LoadRecoveryState(baseDir, vhost, queueName)
 	if err != nil {
 		log.Printf("[Recovery] Failed to load recovery state for %s: %v", queueName, err)
