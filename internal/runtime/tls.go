@@ -42,7 +42,7 @@ func loadTLSConfig() (*tls.Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid %s=%q: %w", EnvVarTLSSkipVerify, skipVerifyRaw, err)
 		}
-		cfg.InsecureSkipVerify = skip
+		cfg.InsecureSkipVerify = skip //nolint:gosec // operator-supplied value
 	}
 
 	if caFile != "" {
