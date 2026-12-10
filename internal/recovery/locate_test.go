@@ -420,7 +420,7 @@ func TestVerifyStateFile_ValidStatePresent(t *testing.T) {
 	}
 	require.NoError(t, rs.Save(base))
 
-	err := reconcileBackupState(base, "vh", "q")
+	err := reconcileBackupState(base, "vh", "q", base)
 	require.NoError(t, err)
 	// The backup directory must be left intact when the state is valid.
 	_, statErr := os.Stat(base)
@@ -432,7 +432,7 @@ func TestVerifyStateFile_MissingStateRemovesBackupDir(t *testing.T) {
 	marker := filepath.Join(base, "somefile")
 	require.NoError(t, os.WriteFile(marker, []byte("x"), 0600))
 
-	err := reconcileBackupState(base, "vh", "q")
+	err := reconcileBackupState(base, "vh", "q", base)
 	require.NoError(t, err)
 	_, statErr := os.Stat(base)
 	assert.ErrorIs(t, statErr, fs.ErrNotExist, "backup directory should have been removed")
@@ -445,7 +445,7 @@ func TestVerifyStateFile_InvalidStateReturnsErrorAndKeepsDir(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0750))
 	require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
 
-	err = reconcileBackupState(base, "vh", "q")
+	err = reconcileBackupState(base, "vh", "q", base)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInvalidState)
 	// Invalid (as opposed to missing) state must not trigger deletion of base.
@@ -463,7 +463,7 @@ func TestVerifyStateFile_MismatchedVHostOrQueueReturnsError(t *testing.T) {
 	content := `{"version":1,"vhost":"other-vh","queue_name":"other-q","stage":"EXECUTING","next_phase":6,"backup_dir":"` + base + `"}`
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 
-	err = reconcileBackupState(base, "vh", "q")
+	err = reconcileBackupState(base, "vh", "q", base)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInvalidState)
 	_, statErr := os.Stat(base)
@@ -472,6 +472,28 @@ func TestVerifyStateFile_MismatchedVHostOrQueueReturnsError(t *testing.T) {
 
 func TestVerifyStateFile_EmptyVHostReturnsError(t *testing.T) {
 	base := t.TempDir()
-	err := reconcileBackupState(base, "", "q")
+	err := reconcileBackupState(base, "", "q", base)
 	assert.Error(t, err)
+}
+
+func TestReconcileBackupState_RemovesPathNotBaseDir(t *testing.T) {
+	base := t.TempDir()
+	// path is a distinct subdirectory of base; only path should be removed
+	// when the recovery state is missing, not the broader baseDir.
+	path := filepath.Join(base, "queue-dir")
+	require.NoError(t, os.MkdirAll(path, 0750))
+	marker := filepath.Join(base, "sibling-marker")
+	require.NoError(t, os.WriteFile(marker, []byte("x"), 0600))
+
+	err := reconcileBackupState(base, "vh", "q", path)
+	require.NoError(t, err)
+
+	_, pathErr := os.Stat(path)
+	assert.ErrorIs(t, pathErr, fs.ErrNotExist, "path should have been removed")
+
+	_, baseErr := os.Stat(base)
+	assert.NoError(t, baseErr, "baseDir itself should not be removed")
+
+	_, markerErr := os.Stat(marker)
+	assert.NoError(t, markerErr, "sibling content under baseDir should not be removed")
 }

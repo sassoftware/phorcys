@@ -85,7 +85,7 @@ func scanQueueDirectories(baseDir string, missingOk bool, checkState bool) (map[
 			return nil
 		}
 		if checkState {
-			err = reconcileBackupState(baseDir, vhost, queueName)
+			err = reconcileBackupState(baseDir, vhost, queueName, path)
 			if err != nil {
 				return err
 			}
@@ -104,8 +104,8 @@ func scanQueueDirectories(baseDir string, missingOk bool, checkState bool) (map[
 
 // reconcileBackupState checks whether a valid recovery state file exists for the given
 // vhost/queue under baseDir. If one is found, the backup directory is left in place. Otherwise,
-// the recovery state is missing or invalid, so the stale backup directory (baseDir) is removed.
-func reconcileBackupState(baseDir string, vhost string, queueName string) error {
+// the recovery state is missing or invalid, so the stale backup directory (path) is removed.
+func reconcileBackupState(baseDir string, vhost string, queueName string, path string) error {
 	rs, err := LoadRecoveryState(baseDir, vhost, queueName)
 	if err != nil {
 		log.Printf("[Recovery] Failed to load recovery state for %s: %v", queueName, err)
@@ -117,12 +117,12 @@ func reconcileBackupState(baseDir string, vhost string, queueName string) error 
 		return nil
 	}
 	// If the recovery state file is missing or invalid, delete the backup directory
-	err = os.RemoveAll(baseDir)
+	err = os.RemoveAll(path)
 	if err != nil {
-		log.Printf("[Recovery] Failed to remove backup directory %s: %v", baseDir, err)
+		log.Printf("[Recovery] Failed to remove backup directory %s: %v", path, err)
 		return err
 	}
-	log.Printf("[Recovery] Removed backup dir %s", baseDir)
+	log.Printf("[Recovery] Removed backup dir %s", path)
 	return nil
 }
 
