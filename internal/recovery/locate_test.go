@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/DeedleFake/etf"
 	"github.com/stretchr/testify/assert"
@@ -197,7 +198,7 @@ func writeRawConfig(t *testing.T, dir string, content string) {
 }
 
 func TestScanQueueDirectories_EmptyBaseDir(t *testing.T) {
-	locs, err := scanQueueDirectories(t.TempDir(), false)
+	locs, err := scanQueueDirectories(t.TempDir(), false, false)
 	require.NoError(t, err)
 	assert.Empty(t, locs)
 }
@@ -206,7 +207,7 @@ func TestScanQueueDirectories_PopulatesAllFields(t *testing.T) {
 	base := t.TempDir()
 	writeConfigFile(t, base, "uid1", "prod", "orders.q")
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 1)
 	expected := filepath.Join(base, "uid1")
@@ -220,7 +221,7 @@ func TestScanQueueDirectories_FindsNestedQueues(t *testing.T) {
 	writeConfigFile(t, base, "top", "/", "top.q")
 	writeConfigFile(t, base, filepath.Join("vh", "q", "20261103T150000Z"), "vh", "deep.q")
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 2)
 	assert.NotNil(t, locs[filepath.Join(base, "top")], "expected path %q to be present in results", filepath.Join(base, "top"))
@@ -234,7 +235,7 @@ func TestScanQueueDirectories_DoesNotDescendIntoMatchedDir(t *testing.T) {
 	// A config under a matched queue directory (e.g. wal/) belongs to that queue.
 	writeConfigFile(t, base, filepath.Join("q1", "wal"), "/", "inner.q")
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 1)
 	assert.Equal(t, "outer.q", locs[filepath.Join(base, "q1")].Name)
@@ -245,7 +246,7 @@ func TestScanQueueDirectories_DescendsBelowUnmatchedConfig(t *testing.T) {
 	writeRawConfig(t, filepath.Join(base, "bad"), "#{id => something_else}")
 	writeConfigFile(t, base, filepath.Join("bad", "child"), "/", "child.q")
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 1)
 	assert.Equal(t, "child.q", locs[filepath.Join(base, "bad", "child")].Name)
@@ -261,7 +262,7 @@ func TestScanQueueDirectories_SkipsInvalidEntries(t *testing.T) {
 	// A directory named 'config' is not a config file.
 	require.NoError(t, os.MkdirAll(filepath.Join(base, "dirconfig", "config"), 0755))
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 1)
 	assert.Equal(t, "valid.q", locs[filepath.Join(base, "good")].Name)
@@ -273,7 +274,7 @@ func TestScanQueueDirectories_ResultsInLexicalPathOrder(t *testing.T) {
 		writeConfigFile(t, base, dir, "/", "q."+dir)
 	}
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 3)
 	for _, want := range []string{"a", "b", "c"} {
@@ -286,7 +287,7 @@ func TestScanQueueDirectories_DuplicateQueueInMultipleDirs(t *testing.T) {
 	writeConfigFile(t, base, "20261103T150000Z", "vh", "q")
 	writeConfigFile(t, base, "20261103T160000Z", "vh", "q")
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 2)
 	assert.NotNil(t, locs[filepath.Join(base, "20261103T150000Z")], "expected path %q to be present in results", filepath.Join(base, "20261103T150000Z"))
@@ -298,7 +299,7 @@ func TestScanQueueDirectories_ConfigInBaseDirMatchesBase(t *testing.T) {
 	writeConfigFile(t, base, ".", "/", "root.q")
 	writeConfigFile(t, base, "child", "/", "child.q")
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 1)
 	assert.Equal(t, "/", locs[filepath.Join(base, ".")].VHost)
@@ -316,7 +317,7 @@ func TestScanQueueDirectories_UnreadableSubdirSkipped(t *testing.T) {
 	require.NoError(t, os.Chmod(locked, 0000))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0755) })
 
-	locs, err := scanQueueDirectories(base, false)
+	locs, err := scanQueueDirectories(base, false, false)
 	require.NoError(t, err)
 	require.Len(t, locs, 1)
 	assert.Equal(t, "valid.q", locs[filepath.Join(base, "good")].Name)
@@ -326,7 +327,7 @@ func TestScanQueueDirectories_BaseIsFileReturnsEmpty(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "notadir")
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0600))
 
-	locs, err := scanQueueDirectories(file, false)
+	locs, err := scanQueueDirectories(file, false, false)
 	require.NoError(t, err)
 	assert.Empty(t, locs)
 }
@@ -336,7 +337,7 @@ func TestScanQueueDirectories_PathUnderFileReturnsError(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0600))
 
 	// ENOTDIR is not ErrNotExist, so this fails even when missingOk is set.
-	locs, err := scanQueueDirectories(filepath.Join(file, "sub"), true)
+	locs, err := scanQueueDirectories(filepath.Join(file, "sub"), true, false)
 	assert.Error(t, err)
 	assert.Nil(t, locs)
 }
@@ -369,10 +370,130 @@ func TestScanBackupDirectories_BackupQueueDataLayout(t *testing.T) {
 	// Each backup carries a wal/ subdirectory that must not be reported separately.
 	require.NoError(t, os.MkdirAll(filepath.Join(base, older, "wal"), 0755))
 
+	// Each backup directory also carries a recovery state file that must be read to determine the next phase.
+	rs := &RecoveryState{
+		Version:   0,
+		VHost:     "vh",
+		QueueName: "q",
+		Stage:     StageExecuting,
+		NextPhase: 6,
+		BackupDir: base,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	err := rs.Save(base)
+	require.NoError(t, err)
+
+	rs = &RecoveryState{
+		Version:   0,
+		VHost:     "/",
+		QueueName: "p",
+		Stage:     StageExecuting,
+		NextPhase: 6,
+		BackupDir: base,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	err = rs.Save(base)
+	require.NoError(t, err)
+
 	locs, err := ScanBackupDirectories(base)
 	require.NoError(t, err)
 	require.Len(t, locs, 3)
 	assert.NotNil(t, locs[filepath.Join(base, other)], "expected path %q to be present in results", filepath.Join(base, other))
 	assert.NotNil(t, locs[filepath.Join(base, older)], "expected path %q to be present in results", filepath.Join(base, older))
 	assert.NotNil(t, locs[filepath.Join(base, newer)], "expected path %q to be present in results", filepath.Join(base, newer))
+}
+
+// ---------------------------------------------------------------------------
+// reconcileBackupState
+// ---------------------------------------------------------------------------
+
+func TestVerifyStateFile_ValidStatePresent(t *testing.T) {
+	base := t.TempDir()
+	rs := &RecoveryState{
+		VHost:     "vh",
+		QueueName: "q",
+		Stage:     StageExecuting,
+		NextPhase: 6,
+		BackupDir: base,
+	}
+	require.NoError(t, rs.Save(base))
+
+	err := reconcileBackupState(base, "vh", "q", base)
+	require.NoError(t, err)
+	// The backup directory must be left intact when the state is valid.
+	_, statErr := os.Stat(base)
+	assert.NoError(t, statErr, "backup directory should not be removed")
+}
+
+func TestVerifyStateFile_MissingStateRemovesBackupDir(t *testing.T) {
+	base := t.TempDir()
+	marker := filepath.Join(base, "somefile")
+	require.NoError(t, os.WriteFile(marker, []byte("x"), 0600))
+
+	err := reconcileBackupState(base, "vh", "q", base)
+	require.NoError(t, err)
+	_, statErr := os.Stat(base)
+	assert.ErrorIs(t, statErr, fs.ErrNotExist, "backup directory should have been removed")
+}
+
+func TestVerifyStateFile_InvalidStateReturnsErrorAndKeepsDir(t *testing.T) {
+	base := t.TempDir()
+	path, err := recoveryStatePath(base, "vh", "q")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0750))
+	require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
+
+	err = reconcileBackupState(base, "vh", "q", base)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalidState)
+	// Invalid (as opposed to missing) state must not trigger deletion of base.
+	_, statErr := os.Stat(base)
+	assert.NoError(t, statErr, "backup directory should not be removed for invalid state")
+}
+
+func TestVerifyStateFile_MismatchedVHostOrQueueReturnsError(t *testing.T) {
+	base := t.TempDir()
+	// State file lives at the path for "vh"/"q", but its own fields name a
+	// different queue, which LoadRecoveryState rejects as inconsistent.
+	path, err := recoveryStatePath(base, "vh", "q")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0750))
+	content := `{"version":1,"vhost":"other-vh","queue_name":"other-q","stage":"EXECUTING","next_phase":6,"backup_dir":"` + base + `"}`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+	err = reconcileBackupState(base, "vh", "q", base)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalidState)
+	_, statErr := os.Stat(base)
+	assert.NoError(t, statErr, "backup directory should not be removed for invalid state")
+}
+
+func TestVerifyStateFile_EmptyVHostReturnsError(t *testing.T) {
+	base := t.TempDir()
+	err := reconcileBackupState(base, "", "q", base)
+	assert.Error(t, err)
+}
+
+func TestReconcileBackupState_RemovesPathNotBaseDir(t *testing.T) {
+	base := t.TempDir()
+	// path is a distinct subdirectory of base; only path should be removed
+	// when the recovery state is missing, not the broader baseDir.
+	path := filepath.Join(base, "queue-dir")
+	require.NoError(t, os.MkdirAll(path, 0750))
+	marker := filepath.Join(base, "sibling-marker")
+	require.NoError(t, os.WriteFile(marker, []byte("x"), 0600))
+
+	err := reconcileBackupState(base, "vh", "q", path)
+	require.NoError(t, err)
+
+	_, pathErr := os.Stat(path)
+	assert.ErrorIs(t, pathErr, fs.ErrNotExist, "path should have been removed")
+
+	_, baseErr := os.Stat(base)
+	assert.NoError(t, baseErr, "baseDir itself should not be removed")
+
+	_, markerErr := os.Stat(marker)
+	assert.NoError(t, markerErr, "sibling content under baseDir should not be removed")
 }
